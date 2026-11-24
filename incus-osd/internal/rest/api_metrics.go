@@ -51,7 +51,14 @@ func (s *Server) installedApplications(ctx context.Context) ([]metrics.Applicati
 
 	out := make([]metrics.Application, 0, len(apps))
 	for _, app := range apps {
-		out = append(out, metrics.Application{Name: app.Name(), Version: app.Version()})
+		entry := metrics.Application{Name: app.Name(), Version: app.Version()}
+
+		provider, ok := app.(applications.MetricsProvider)
+		if ok {
+			entry.Metrics = provider.Metrics
+		}
+
+		out = append(out, entry)
 	}
 
 	return out, nil
