@@ -22,6 +22,9 @@ const Prefix = "incusos_"
 type Application struct {
 	Name    string
 	Version string
+
+	// Metrics optionally returns application specific metrics. Their names must use Prefix.
+	Metrics func(ctx context.Context) ([]prometheus.Metric, error)
 }
 
 // ApplicationsFunc returns the list of installed applications.
@@ -122,6 +125,49 @@ func (c *osCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 }
 
+// applicationsCollector returns the metrics provided by the applications themselves for a scrape.
+// It is an unchecked collector as the metrics depend on the installed applications.
+type applicationsCollector struct {
+	metrics []prometheus.Metric
+}
+
+// Describe implements prometheus.Collector.
+func (*applicationsCollector) Describe(_ chan<- *prometheus.Desc) {}
+
+// Collect implements prometheus.Collector.
+func (c *applicationsCollector) Collect(ch chan<- prometheus.Metric) {
+	for _, m := range c.metrics {
+		ch <- m
+	}
+}
+
+// applicationMetrics gets the metrics provided by the applications themselves.
+func applicationMetrics(ctx context.Context, apps []Application) []prometheus.Metric {
+	out := []prometheus.Metric{}
+
+	for _, app := range apps {
+		if app.Metrics == nil {
+			continue
+		}
+
+		appMetrics, err := app.Metrics(ctx)
+		if err != nil {
+			// The client went away, skip the remaining applications without a warning.
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return out
+			}
+
+			slog.WarnContext(ctx, "Failed to get metrics for application "+app.Name+": "+err.Error())
+
+			continue
+		}
+
+		out = append(out, appMetrics...)
+	}
+
+	return out
+}
+
 // handler serves the IncusOS metrics.
 type handler struct {
 	base         *prometheus.Registry
@@ -129,7 +175,7 @@ type handler struct {
 	applications ApplicationsFunc
 }
 
-// NewHandler returns an HTTP handler serving the Go runtime, process and IncusOS metrics.
+// NewHandler returns an HTTP handler serving the Go runtime, process, IncusOS and application metrics.
 // The installed applications are listed once per scrape, within the request's context.
 func NewHandler(s *state.State, applications ApplicationsFunc) (http.Handler, error) {
 	base := prometheus.NewRegistry()
@@ -154,6 +200,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	collector := &osCollector{state: h.state}
+	appCollector := &applicationsCollector{}
 
 	if h.applications != nil {
 		apps, err := h.applications(ctx)
@@ -161,6 +208,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case err == nil:
 			collector.applications = apps
+			appCollector.metrics = applicationMetrics(ctx, apps)
 		case errors.Is(ctx.Err(), context.Canceled):
 			// The client went away, there is no one to send the metrics to.
 			return
@@ -172,11 +220,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The IncusOS collector already uses prefixed names.
 	scrape := prometheus.NewRegistry()
 
-	err := scrape.Register(collector)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	for _, c := range []prometheus.Collector{collector, appCollector} {
+		err := scrape.Register(c)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
 
-		return
+			return
+		}
 	}
 
 	promhttp.HandlerFor(prometheus.Gatherers{h.base, scrape}, promhttp.HandlerOpts{

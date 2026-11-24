@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
@@ -162,4 +163,66 @@ func TestHandlerCanceled(t *testing.T) {
 
 	h.ServeHTTP(rec, req)
 	require.Empty(t, rec.Body.String())
+}
+
+func TestHandlerApplicationMetrics(t *testing.T) {
+	t.Parallel()
+
+	desc := prometheus.NewDesc(Prefix+"test_app_value", "Test value.", nil, nil)
+
+	apps := func(_ context.Context) ([]Application, error) {
+		return []Application{
+			{Name: "plain", Version: "1"},
+			{Name: "failing", Version: "1", Metrics: func(_ context.Context) ([]prometheus.Metric, error) {
+				return nil, errors.New("boom")
+			}},
+			{Name: "test", Version: "1", Metrics: func(ctx context.Context) ([]prometheus.Metric, error) {
+				// Applications get the request's context too.
+				require.Equal(t, "scrape", ctx.Value(testContextKey{}))
+
+				return []prometheus.Metric{prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, 42)}, nil
+			}},
+		}, nil
+	}
+
+	h, err := NewHandler(&state.State{}, apps)
+	require.NoError(t, err)
+
+	body := scrape(context.WithValue(t.Context(), testContextKey{}, "scrape"), t, h)
+	require.Contains(t, body, "\nincusos_test_app_value 42\n")
+
+	// Application info is still reported for all applications.
+	require.Equal(t, 3, strings.Count(body, "\nincusos_application_info{"))
+}
+
+func TestHandlerApplicationMetricsCanceled(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	later := false
+
+	apps := func(_ context.Context) ([]Application, error) {
+		return []Application{
+			{Name: "first", Version: "1", Metrics: func(ctx context.Context) ([]prometheus.Metric, error) {
+				// The client goes away while this application is collecting.
+				cancel()
+
+				return nil, ctx.Err()
+			}},
+			{Name: "second", Version: "1", Metrics: func(_ context.Context) ([]prometheus.Metric, error) {
+				later = true
+
+				return nil, nil
+			}},
+		}, nil
+	}
+
+	h, err := NewHandler(&state.State{}, apps)
+	require.NoError(t, err)
+
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/1.0/metrics", nil)
+	h.ServeHTTP(httptest.NewRecorder(), req)
+
+	// The remaining applications are skipped.
+	require.False(t, later)
 }
