@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -231,7 +232,10 @@ func ApplyInputFilters(ctx context.Context, networkCfg *api.SystemNetworkConfig)
 		return err
 	}
 
-	rules, err := inputRules(networkCfg)
+	// Allow BGP and BFD when the BIRD application is present.
+	_, birdErr := os.Stat("/usr/sbin/bird")
+
+	rules, err := inputRules(networkCfg, birdErr == nil)
 	if err != nil {
 		return err
 	}
@@ -246,8 +250,9 @@ func ApplyInputFilters(ctx context.Context, networkCfg *api.SystemNetworkConfig)
 	return nil
 }
 
-// inputRules returns the rules of the input chain for the interfaces with firewall rules.
-func inputRules(networkCfg *api.SystemNetworkConfig) ([][]string, error) {
+// inputRules returns the rules of the input chain for the interfaces with firewall rules. With bird,
+// the rules also accept BGP and BFD.
+func inputRules(networkCfg *api.SystemNetworkConfig, bird bool) ([][]string, error) {
 	ret := [][]string{}
 
 	applyFirewall := func(iface string, vrf string, firewallRules []api.SystemNetworkFirewallRule) error {
@@ -258,6 +263,13 @@ func inputRules(networkCfg *api.SystemNetworkConfig) ([][]string, error) {
 			{"ip", "protocol", "icmp", "accept"},
 			{"icmp", "type", "{echo-request,destination-unreachable,time-exceeded,parameter-problem}", "accept"},
 			{"icmpv6", "type", "{echo-request,nd-neighbor-solicit,nd-neighbor-advert,nd-router-solicit,nd-router-advert,mld-listener-query}", "accept"},
+		}
+
+		if bird {
+			rules = append(rules,
+				[]string{"tcp", "dport", "179", "accept"},
+				[]string{"udp", "dport", "{3784,3785}", "accept"},
+			)
 		}
 
 		// Allow VXLAN from the configured sources, VXLAN devices only listen in the default VRF.
