@@ -30,7 +30,7 @@ func TestVRFRules(t *testing.T) {
 		{"meta", "sdifname", "{_vmgmt,_vuplink0,_vbond0,c100,wg0}", "oifname", "{_vmgmt,_vuplink0,_vbond0,c100,wg0}", "drop"},
 	}, forwardRules(cfg))
 
-	rules, err := inputRules(cfg)
+	rules, err := inputRules(cfg, false)
 	require.NoError(t, err)
 
 	// The rules of a VRF member also match on the VRF device as the input interface.
@@ -61,7 +61,7 @@ func TestVRFRules(t *testing.T) {
 	cfg = &api.SystemNetworkConfig{Interfaces: []api.SystemNetworkInterface{{Name: "mgmt"}}}
 	require.Equal(t, [][]string{{"iifname", "{_vmgmt}", "oifname", "{_vmgmt}", "drop"}}, forwardRules(cfg))
 
-	rules, err = inputRules(cfg)
+	rules, err = inputRules(cfg, false)
 	require.NoError(t, err)
 	require.Empty(t, rules)
 }
@@ -108,4 +108,25 @@ func TestSourcePrefixes(t *testing.T) {
 
 	require.Equal(t, []string{"10.0.0.0/16", "192.0.2.1/32"}, sourcePrefixes([]string{"10.0.1.0/24", "10.0.0.0/16", "192.0.2.1", "192.0.2.1/32", "fd00::/64"}, false))
 	require.Equal(t, []string{"fd00::/64"}, sourcePrefixes([]string{"10.0.1.0/24", "fd00::/64", "fd00::5"}, true))
+}
+
+func TestBIRDRules(t *testing.T) {
+	t.Parallel()
+
+	cfg := &api.SystemNetworkConfig{
+		Interfaces: []api.SystemNetworkInterface{{Name: "mgmt", FirewallRules: []api.SystemNetworkFirewallRule{{Action: "drop"}}}},
+	}
+
+	// Without BIRD, BGP isn't accepted.
+	rules, err := inputRules(cfg, false)
+	require.NoError(t, err)
+	require.Len(t, rules, 6)
+	require.NotContains(t, rules, []string{"iifname", "_vmgmt", "tcp", "dport", "179", "accept"})
+
+	// With BIRD, BGP and BFD are accepted before the user rules.
+	rules, err = inputRules(cfg, true)
+	require.NoError(t, err)
+	require.Len(t, rules, 8)
+	require.Equal(t, []string{"iifname", "_vmgmt", "tcp", "dport", "179", "accept"}, rules[5])
+	require.Equal(t, []string{"iifname", "_vmgmt", "drop"}, rules[7])
 }
