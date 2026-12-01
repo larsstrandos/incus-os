@@ -130,3 +130,23 @@ func TestBIRDRules(t *testing.T) {
 	require.Equal(t, []string{"iifname", "_vmgmt", "tcp", "dport", "179", "accept"}, rules[5])
 	require.Equal(t, []string{"iifname", "_vmgmt", "drop"}, rules[7])
 }
+
+func TestVXLANRulesIncus(t *testing.T) {
+	t.Parallel()
+
+	// VXLANs managed by Incus: the VTEP's port and sources, no VNI list.
+	cfg := &api.SystemNetworkConfig{
+		Interfaces: []api.SystemNetworkInterface{{Name: "uplink0", Roles: []string{"underlay"}}},
+		VTEP:       &api.SystemNetworkVTEP{Local: "10.255.0.11", FirewallSources: []string{"10.255.0.0/24"}},
+	}
+
+	require.Equal(t, [][]string{
+		{"udp", "dport", "4789", "iifname", "!=", "{_vuplink0}", "counter", "drop"},
+		{"meta", "nfproto", "ipv6", "exthdr", "frag", "exists", "udp", "dport", "4789", "counter", "drop"},
+		{"ip", "daddr", "10.255.0.11", "udp", "dport", "4789", "ip", "saddr", "!=", "{10.255.0.0/24}", "counter", "drop"},
+	}, vxlanRules(cfg))
+
+	// Without a VTEP address, no rules.
+	cfg.VTEP.Local = ""
+	require.Nil(t, vxlanRules(cfg))
+}
