@@ -73,6 +73,7 @@ func (b *bird) FactoryReset(ctx context.Context) error {
 	}
 
 	b.state.Applications.Bird.Config.Config = ""
+	b.state.Applications.Bird.Config.EVPN = nil
 
 	return nil
 }

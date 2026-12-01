@@ -56,7 +56,7 @@ type birdGenerator struct {
 }
 
 // birdGenerators lists the features that generate parts of bird.conf.
-var birdGenerators = []birdGenerator{}
+var birdGenerators = []birdGenerator{birdEVPNGenerator}
 
 // birdGeneratorsActive reports whether a generator is active for the bird application configuration.
 func birdGeneratorsActive(generators []birdGenerator, cfg *api.ApplicationBirdConfig) bool {
